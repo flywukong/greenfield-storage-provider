@@ -3,6 +3,8 @@
 basedir=$(cd `dirname $0`; pwd)
 workspace=${basedir}
 source ${workspace}/env.info
+# Generated sp.info, db.info and config.toml contain local credentials.
+umask 077
 sp_bin_name=gnfd-sp
 sp_bin=${workspace}/../../build/${sp_bin_name}
 
@@ -14,7 +16,7 @@ function display_help() {
     echo
     echo "   --help           display help info"
     echo "   --generate       generate sp.info and db.info that accepts four args: the first arg is json file path, the second arg is db username, the third arg is db password and the fourth arg is db address"
-    echo "   --reset          reset env"
+    echo "   --reset          reset env and generate a new local bootstrap peer ID"
     echo "   --start          start storage providers"
     echo "   --stop           stop storage providers"
     echo "   --clean          clean local sp env"
@@ -85,12 +87,14 @@ function generate_sp_db_info() {
 # make sp config.toml according to env.info/db.info/sp.info #
 #############################################################
 function make_config() {
+  local bootstrap_private_key=$1 bootstrap_peer_id=$2
   index=0
   for sp_dir in ${workspace}/${SP_DEPLOY_DIR}/* ; do
     cur_port=$((SP_START_PORT+1000*$index))
     cd ${sp_dir} || exit 1
     source db.info
     source sp.info
+    chmod 600 config.toml || return 1
     # app
     sed -i -e "s/GRPCAddress = '.*'/GRPCAddress = '127.0.0.1:${cur_port}'/g" config.toml
 
@@ -125,11 +129,13 @@ function make_config() {
     if [ ${index} -eq 0 ];
       then
         sed -i -e "s/P2PAddress = '.*'/P2PAddress = '127.0.0.1:9633'/g" config.toml
-        sed -i -e "s/P2PPrivateKey = '.*'/P2PPrivateKey = '${SP0_P2P_PRIVATE_KEY}'/g" config.toml
+        # Pass the private value via stdin, not in the sed process arguments.
+        sed -i -f - config.toml <<< "s/^P2PPrivateKey = .*/P2PPrivateKey = '${bootstrap_private_key}'/" || return 1
     else
       p2p_port="127.0.0.1:"$((SP_START_PORT+1000*$index + 1))
       sed -i -e "s/P2PAddress = '.*'/P2PAddress = '${p2p_port}'/g" config.toml
-      sed -i -e "s/Bootstrap = \[\]/Bootstrap = \[\'16Uiu2HAmG4KTyFsK71BVwjY4z6WwcNBVb6vAiuuL9ASWdqiTzNZH@127.0.0.1:9633\'\]/g" config.toml
+      # Replace an existing bootstrap list too when resetting an older environment.
+      sed -i -e "s/^P2PBootstrap = .*/P2PBootstrap = ['${bootstrap_peer_id}@127.0.0.1:9633']/" config.toml || return 1
     fi
 
     sed -i -e "s/MaxExecuteNumber = .*/MaxExecuteNumber = 1/g" config.toml
@@ -258,11 +264,24 @@ function clean_local_sp_env() {
 # reset sps #
 #############
 function reset_sp() {
+  # Rotate the local cluster identity only on explicit reset. Ordinary starts
+  # reuse the generated config. Get a valid pair before stopping any services.
+  local pair bootstrap_private_key bootstrap_peer_id
+  pair=$("${workspace}/${SP_DEPLOY_DIR}/sp0/${sp_bin_name}0" p2p.create.key --n 1) || {
+    echo "Cannot generate the local bootstrap identity. Run --generate first." >&2
+    return 1
+  }
+  bootstrap_private_key=$(awk '/^0 private key: / {print $4}' <<< "$pair")
+  bootstrap_peer_id=$(awk '/^0 node id key: / {print $5}' <<< "$pair")
+  if ! [[ $bootstrap_private_key =~ ^[[:xdigit:]]{64}$ && $bootstrap_peer_id =~ ^[1-9A-HJ-NP-Za-km-z]+$ ]]; then
+    echo "Invalid bootstrap identity from p2p.create.key; reset was not started." >&2
+    return 1
+  fi
   stop_sp
   reset_sql_db
   reset_piece_store
   rebuild
-  make_config
+  make_config "$bootstrap_private_key" "$bootstrap_peer_id"
 }
 
 function main() {
