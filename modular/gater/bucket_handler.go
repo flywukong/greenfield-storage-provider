@@ -26,9 +26,7 @@ import (
 func (g *GateModular) getBucketReadQuotaHandler(w http.ResponseWriter, r *http.Request) {
 	var (
 		err                                                                  error
-		bucketInfo                                                           *storagetypes.BucketInfo
 		charge, free, consume, free_consume, monthlyFree, monthlyFreeConsume uint64
-		bucketSPID                                                           uint32
 	)
 	startTime := time.Now()
 	defer func() {
@@ -42,31 +40,12 @@ func (g *GateModular) getBucketReadQuotaHandler(w http.ResponseWriter, r *http.R
 		}
 	}()
 
-	ctx := context.Background()
-	vars := mux.Vars(r)
-	bucketName := vars["bucket"]
-	yearMonth := vars["year_month"]
-
-	bucketInfo, err = g.baseApp.Consensus().QueryBucketInfo(ctx, bucketName)
-	if err != nil {
-		log.CtxErrorw(ctx, "failed to get bucket info from consensus", "bucket_name", bucketName, "error", err)
-		err = ErrConsensusWithDetail("failed to get bucket info from consensus,bucket_name: " + bucketName + ", error: " + err.Error())
-		return
-	}
-	spID, err := g.getSPID()
+	bucketInfo, err := g.authorizeBucketReport(r)
 	if err != nil {
 		return
 	}
-	bucketSPID, err = util.GetBucketPrimarySPID(ctx, g.baseApp.Consensus(), bucketInfo)
-	if err != nil {
-		return
-	}
-	if bucketSPID != spID {
-		log.CtxErrorw(ctx, "sp operator address mismatch", "actual_sp_id", spID,
-			"expected_sp_id", bucketSPID)
-		err = ErrMismatchSp
-		return
-	}
+	ctx := r.Context()
+	yearMonth := mux.Vars(r)["year_month"]
 
 	charge, free, consume, free_consume, monthlyFree, monthlyFreeConsume, err = g.baseApp.GfSpClient().GetBucketReadQuota(
 		ctx, bucketInfo, yearMonth)

@@ -8,6 +8,8 @@ title: Query Bucket Read Quota
 
 This API is used to query bucket read quota. And it supports both `virtual-hosted-style` and `path-style` requests.
 
+Only the on-chain bucket owner can query the bucket's quota. The owner's request must be signed and unexpired. Public visibility or permission to download objects does not grant access to this report.
+
 ## HTTP Request Format
 
 | Description                | Definition                                |
@@ -23,6 +25,7 @@ You should set `BucketName` in url host to determine which bucket do you want to
 | ParameterName                                                            | Type   | Required | Description                                  |
 | ------------------------------------------------------------------------ | ------ | -------- | -------------------------------------------- |
 | [Authorization](/README.md#authorization-header) | string | yes      | The authorization string of the HTTP request |
+| X-Gnfd-Expiry-Timestamp | string | yes (or query parameter) | RFC 3339 expiration time covered by the request signature |
 
 ## HTTP Request Parameter
 
@@ -47,6 +50,7 @@ None
 GET /?read-quota&year-month=YearMonth HTTP/1.1
 Host: BucketName.gnfd-testnet-sp*.bnbchain.org
 Authorization: Authorization
+X-Gnfd-Expiry-Timestamp: ExpiryTimestamp
 ```
 
 ## HTTP Response Header
@@ -97,6 +101,7 @@ The examples given all use virtual-hosted-style.
 GET /?read-quota&year-month=2023-03 HTTP/1.1
 Host: myBucket.gnfd-testnet-sp1.bnbchain.org
 Date: Fri, 31 March 2023 17:32:00 GMT
+X-Gnfd-Expiry-Timestamp: 2023-03-31T17:37:00Z
 Authorization: authorization string
 ```
 
