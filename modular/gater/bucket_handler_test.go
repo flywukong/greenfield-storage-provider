@@ -12,8 +12,10 @@ import (
 	virtualgrouptypes "github.com/bnb-chain/greenfield/x/virtualgroup/types"
 
 	sdkmath "cosmossdk.io/math"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	commonhttp "github.com/bnb-chain/greenfield-common/go/http"
@@ -39,14 +41,42 @@ func mockGetBucketReadQuotaRoute(t *testing.T, g *GateModular) *mux.Router {
 }
 
 func TestGateModular_getBucketReadQuotaHandler(t *testing.T) {
+	ownerKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	owner := strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex())
+	const otherOwner = "0x0000000000000000000000000000000000000001"
 	cases := []struct {
 		name         string
 		fn           func() *GateModular
-		request      func() *http.Request
+		unsigned     bool
+		claimedOwner string
+		wantStatus   int
 		wantedResult string
 	}{
 		{
-			name: "no permission to operate",
+			name:         "anonymous",
+			fn:           func() *GateModular { return setup(t) },
+			unsigned:     true,
+			wantStatus:   http.StatusBadRequest,
+			wantedResult: "unsupported sign type",
+		},
+		{
+			name: "non-owner on public bucket",
+			fn: func() *GateModular {
+				g := setup(t)
+				cons := consensus.NewMockConsensus(gomock.NewController(t))
+				cons.EXPECT().QueryBucketInfo(gomock.Any(), mockBucketName).Return(&storagetypes.BucketInfo{
+					BucketName: mockBucketName, Owner: otherOwner, Visibility: storagetypes.VISIBILITY_TYPE_PUBLIC_READ,
+				}, nil)
+				g.baseApp.SetConsensus(cons)
+				return g
+			},
+			claimedOwner: otherOwner,
+			wantStatus:   http.StatusUnauthorized,
+			wantedResult: "no permission",
+		},
+		{
+			name: "mismatch sp",
 			fn: func() *GateModular {
 				g := setup(t)
 				ctrl := gomock.NewController(t)
@@ -54,20 +84,11 @@ func TestGateModular_getBucketReadQuotaHandler(t *testing.T) {
 				g.baseApp.SetGfSpClient(clientMock)
 				consensusMock := consensus.NewMockConsensus(ctrl)
 				consensusMock.EXPECT().QueryBucketInfo(gomock.Any(), gomock.Any()).Return(&storagetypes.BucketInfo{
-					BucketName: mockBucketName, Id: sdkmath.NewUint(1)}, nil).Times(1)
+					BucketName: mockBucketName, Owner: owner, Id: sdkmath.NewUint(1)}, nil).Times(1)
 				consensusMock.EXPECT().QuerySP(gomock.Any(), gomock.Any()).Return(&sptypes.StorageProvider{Id: 2}, nil).Times(1)
 				consensusMock.EXPECT().QueryVirtualGroupFamily(gomock.Any(), gomock.Any()).Return(&virtualgrouptypes.GlobalVirtualGroupFamily{Id: 1, PrimarySpId: 1}, nil).Times(1)
 				g.baseApp.SetConsensus(consensusMock)
 				return g
-			},
-			request: func() *http.Request {
-				path := fmt.Sprintf("%s%s.%s/?%s&%s", scheme, mockBucketName, testDomain, GetBucketReadQuotaQuery,
-					GetBucketReadQuotaMonthQuery)
-				req := httptest.NewRequest(http.MethodGet, path, strings.NewReader(""))
-				validExpiryDateStr := time.Now().Add(time.Hour * 60).Format(ExpiryDateFormat)
-				req.Header.Set(commonhttp.HTTPHeaderExpiryTimestamp, validExpiryDateStr)
-				req.Header.Set(GnfdAuthorizationHeader, "GNFD1-EDDSA,Signature=48656c6c6f20476f7068657221")
-				return req
 			},
 			wantedResult: "mismatch sp",
 		},
@@ -83,15 +104,6 @@ func TestGateModular_getBucketReadQuotaHandler(t *testing.T) {
 				g.baseApp.SetConsensus(consensusMock)
 				return g
 			},
-			request: func() *http.Request {
-				path := fmt.Sprintf("%s%s.%s/?%s&%s", scheme, mockBucketName, testDomain, GetBucketReadQuotaQuery,
-					GetBucketReadQuotaMonthQuery)
-				req := httptest.NewRequest(http.MethodGet, path, strings.NewReader(""))
-				validExpiryDateStr := time.Now().Add(time.Hour * 60).Format(ExpiryDateFormat)
-				req.Header.Set(commonhttp.HTTPHeaderExpiryTimestamp, validExpiryDateStr)
-				req.Header.Set(GnfdAuthorizationHeader, "GNFD1-EDDSA,Signature=48656c6c6f20476f7068657221")
-				return req
-			},
 			wantedResult: "failed to get bucket info from consensus",
 		},
 		{
@@ -105,20 +117,11 @@ func TestGateModular_getBucketReadQuotaHandler(t *testing.T) {
 				g.baseApp.SetGfSpClient(clientMock)
 				consensusMock := consensus.NewMockConsensus(ctrl)
 				consensusMock.EXPECT().QueryBucketInfo(gomock.Any(), gomock.Any()).Return(&storagetypes.BucketInfo{
-					BucketName: mockBucketName, Id: sdkmath.NewUint(1)}, nil).Times(1)
+					BucketName: mockBucketName, Owner: owner, Id: sdkmath.NewUint(1)}, nil).Times(1)
 				consensusMock.EXPECT().QuerySP(gomock.Any(), gomock.Any()).Return(&sptypes.StorageProvider{Id: 1}, nil).Times(1)
 				consensusMock.EXPECT().QueryVirtualGroupFamily(gomock.Any(), gomock.Any()).Return(&virtualgrouptypes.GlobalVirtualGroupFamily{Id: 1, PrimarySpId: 1}, nil).Times(1)
 				g.baseApp.SetConsensus(consensusMock)
 				return g
-			},
-			request: func() *http.Request {
-				path := fmt.Sprintf("%s%s.%s/?%s&%s", scheme, mockBucketName, testDomain, GetBucketReadQuotaQuery,
-					GetBucketReadQuotaMonthQuery)
-				req := httptest.NewRequest(http.MethodGet, path, strings.NewReader(""))
-				validExpiryDateStr := time.Now().Add(time.Hour * 60).Format(ExpiryDateFormat)
-				req.Header.Set(commonhttp.HTTPHeaderExpiryTimestamp, validExpiryDateStr)
-				req.Header.Set(GnfdAuthorizationHeader, "GNFD1-EDDSA,Signature=48656c6c6f20476f7068657221")
-				return req
 			},
 			wantedResult: "mock error",
 		},
@@ -133,29 +136,35 @@ func TestGateModular_getBucketReadQuotaHandler(t *testing.T) {
 				g.baseApp.SetGfSpClient(clientMock)
 				consensusMock := consensus.NewMockConsensus(ctrl)
 				consensusMock.EXPECT().QueryBucketInfo(gomock.Any(), gomock.Any()).Return(&storagetypes.BucketInfo{
-					BucketName: mockBucketName, Id: sdkmath.NewUint(1)}, nil).Times(1)
+					BucketName: mockBucketName, Owner: owner, Id: sdkmath.NewUint(1)}, nil).Times(1)
 				consensusMock.EXPECT().QuerySP(gomock.Any(), gomock.Any()).Return(&sptypes.StorageProvider{Id: 1}, nil).Times(1)
 				consensusMock.EXPECT().QueryVirtualGroupFamily(gomock.Any(), gomock.Any()).Return(&virtualgrouptypes.GlobalVirtualGroupFamily{Id: 1, PrimarySpId: 1}, nil).Times(1)
 				g.baseApp.SetConsensus(consensusMock)
 				return g
 			},
-			request: func() *http.Request {
-				path := fmt.Sprintf("%s%s.%s/?%s&%s", scheme, mockBucketName, testDomain, GetBucketReadQuotaQuery,
-					GetBucketReadQuotaMonthQuery)
-				req := httptest.NewRequest(http.MethodGet, path, strings.NewReader(""))
-				validExpiryDateStr := time.Now().Add(time.Hour * 60).Format(ExpiryDateFormat)
-				req.Header.Set(commonhttp.HTTPHeaderExpiryTimestamp, validExpiryDateStr)
-				req.Header.Set(GnfdAuthorizationHeader, "GNFD1-EDDSA,Signature=48656c6c6f20476f7068657221")
-				return req
-			},
-			wantedResult: "",
+			wantStatus:   http.StatusOK,
+			wantedResult: "<BucketName>" + mockBucketName + "</BucketName>",
 		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			router := mockGetBucketReadQuotaRoute(t, tt.fn())
 			w := httptest.NewRecorder()
-			router.ServeHTTP(w, tt.request())
+			path := fmt.Sprintf("%s%s.%s/?%s&%s=2026-01", scheme, mockBucketName, testDomain, GetBucketReadQuotaQuery, GetBucketReadQuotaMonthQuery)
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set(commonhttp.HTTPHeaderExpiryTimestamp, time.Now().Add(time.Minute).UTC().Format(ExpiryDateFormat))
+			if tt.claimedOwner != "" {
+				req.Header.Set(GnfdUserAddressHeader, tt.claimedOwner)
+			}
+			if !tt.unsigned {
+				sig, err := crypto.Sign(commonhttp.GetMsgToSignInGNFD1Auth(req), ownerKey)
+				require.NoError(t, err)
+				req.Header.Set(GnfdAuthorizationHeader, fmt.Sprintf("%s,Signature=%x", commonhttp.Gnfd1Ecdsa, sig))
+			}
+			router.ServeHTTP(w, req)
+			if tt.wantStatus != 0 {
+				require.Equal(t, tt.wantStatus, w.Code)
+			}
 			assert.Contains(t, w.Body.String(), tt.wantedResult)
 		})
 	}

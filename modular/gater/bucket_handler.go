@@ -42,7 +42,12 @@ func (g *GateModular) getBucketReadQuotaHandler(w http.ResponseWriter, r *http.R
 		}
 	}()
 
-	ctx := context.Background()
+	reqCtx, err := NewRequestContext(r, g)
+	defer reqCtx.Cancel()
+	if err != nil {
+		return
+	}
+	ctx := reqCtx.Context()
 	vars := mux.Vars(r)
 	bucketName := vars["bucket"]
 	yearMonth := vars["year_month"]
@@ -51,6 +56,10 @@ func (g *GateModular) getBucketReadQuotaHandler(w http.ResponseWriter, r *http.R
 	if err != nil {
 		log.CtxErrorw(ctx, "failed to get bucket info from consensus", "bucket_name", bucketName, "error", err)
 		err = ErrConsensusWithDetail("failed to get bucket info from consensus,bucket_name: " + bucketName + ", error: " + err.Error())
+		return
+	}
+	if reqCtx.Account() == "" || !strings.EqualFold(reqCtx.Account(), bucketInfo.GetOwner()) {
+		err = ErrNoPermission
 		return
 	}
 	spID, err := g.getSPID()
